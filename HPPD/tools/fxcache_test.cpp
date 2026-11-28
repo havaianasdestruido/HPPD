@@ -351,6 +351,114 @@ static void TestMandelCache()
 }
 
 // ------------------------------------------------------------
+// 7. Payload 60 Pixel Sort: counting sort vs bubble sort.
+// ------------------------------------------------------------
+static void TestPayload60Sort()
+{
+    const int sizes[] = { 2, 3, 5, 16, 64, 256, 1080 };
+
+    for (int n : sizes)
+    {
+        // 1. Random keys with unique high bits (tests stability)
+        std::vector<uint32_t> orig(n);
+        for (int i = 0; i < n; ++i)
+        {
+            uint32_t key = (i * 37 + 13) % 256;
+            orig[i] = (static_cast<uint32_t>(i + 1) << 8) | key;
+        }
+
+        std::vector<uint32_t> bubble = orig;
+        for (int i = 0; i < n - 1; ++i)
+        {
+            for (int j = 0; j < n - 1; ++j)
+            {
+                uint32_t pa = bubble[j];
+                uint32_t pb = bubble[j + 1];
+                int la = pa & 255;
+                int lb = pb & 255;
+                if (lb < la)
+                {
+                    bubble[j] = pb;
+                    bubble[j + 1] = pa;
+                }
+            }
+        }
+
+        std::vector<uint32_t> counting = orig;
+        std::vector<uint32_t> temp(n);
+
+        int count[256] = { 0 };
+        for (int row = 0; row < n; ++row)
+            ++count[counting[row] & 255];
+
+        int pos[256];
+        pos[0] = 0;
+        for (int k = 0; k < 255; ++k)
+            pos[k + 1] = pos[k] + count[k];
+
+        for (int row = 0; row < n; ++row)
+        {
+            const uint32_t p = counting[row];
+            temp[pos[p & 255]++] = p;
+        }
+
+        for (int row = 0; row < n; ++row)
+            counting[row] = temp[row];
+
+        for (int i = 0; i < n; ++i)
+        {
+            CHECK(bubble[i] == counting[i], "payload60 counting sort bit-exact vs bubble sort");
+        }
+
+        // 2. All-identical keys (strict stability check)
+        for (int i = 0; i < n; ++i)
+            orig[i] = (static_cast<uint32_t>(i + 1) << 8) | 128;
+
+        bubble = orig;
+        counting = orig;
+        for (int i = 0; i < n - 1; ++i)
+        {
+            for (int j = 0; j < n - 1; ++j)
+            {
+                uint32_t pa = bubble[j];
+                uint32_t pb = bubble[j + 1];
+                int la = pa & 255;
+                int lb = pb & 255;
+                if (lb < la)
+                {
+                    bubble[j] = pb;
+                    bubble[j + 1] = pa;
+                }
+            }
+        }
+
+        std::memset(count, 0, sizeof(count));
+        for (int row = 0; row < n; ++row)
+            ++count[counting[row] & 255];
+
+        pos[0] = 0;
+        for (int k = 0; k < 255; ++k)
+            pos[k + 1] = pos[k] + count[k];
+
+        for (int row = 0; row < n; ++row)
+        {
+            const uint32_t p = counting[row];
+            temp[pos[p & 255]++] = p;
+        }
+
+        for (int row = 0; row < n; ++row)
+            counting[row] = temp[row];
+
+        for (int i = 0; i < n; ++i)
+        {
+            CHECK(bubble[i] == counting[i], "payload60 identical keys stability check");
+        }
+    }
+
+    std::printf("[ok] Payload 60 sort: bit-exact and stable vs bubble sort across multiple segment sizes\n");
+}
+
+// ------------------------------------------------------------
 // Benchmarks: old per-pixel math vs RAM-cached math.
 // Only the math kernels are timed (no GDI), checksums keep the
 // compiler from optimising the loops away.
@@ -647,6 +755,72 @@ static void BenchPayload56()
                 w, h, frames, oldMs, newMs, oldMs / newMs, (int)sink);
 }
 
+static void BenchPayload60Sort()
+{
+    const int h = 1080;
+    const int cols = 50;
+    std::vector<uint32_t> orig(h);
+    for (int i = 0; i < h; ++i)
+        orig[i] = static_cast<uint32_t>((static_cast<uint32_t>(i) * 1103515245u + 12345u) & 0x7fffffff);
+
+    volatile uint32_t sink = 0;
+
+    auto t0 = Clock::now();
+    for (int c = 0; c < cols; ++c)
+    {
+        std::vector<uint32_t> buf = orig;
+        for (int i = 0; i < h - 1; ++i)
+        {
+            for (int j = 0; j < h - 1; ++j)
+            {
+                uint32_t pa = buf[j];
+                uint32_t pb = buf[j + 1];
+                int la = pa & 255;
+                int lb = pb & 255;
+                if (lb < la)
+                {
+                    buf[j] = pb;
+                    buf[j + 1] = pa;
+                }
+            }
+        }
+        sink = buf[0];
+    }
+    const double oldMs = MsSince(t0);
+
+    std::vector<uint32_t> temp(h);
+    int count[256];
+    int pos[256];
+
+    t0 = Clock::now();
+    for (int c = 0; c < cols; ++c)
+    {
+        std::vector<uint32_t> buf = orig;
+        std::memset(count, 0, sizeof(count));
+        for (int row = 0; row < h; ++row)
+            ++count[buf[row] & 255];
+
+        pos[0] = 0;
+        for (int k = 0; k < 255; ++k)
+            pos[k + 1] = pos[k] + count[k];
+
+        for (int row = 0; row < h; ++row)
+        {
+            const uint32_t p = buf[row];
+            temp[pos[p & 255]++] = p;
+        }
+
+        for (int row = 0; row < h; ++row)
+            buf[row] = temp[row];
+
+        sink = buf[0];
+    }
+    const double newMs = MsSince(t0);
+
+    std::printf("[bench] payload60 sort %d rows x%d cols: old %8.1f ms  counting %8.1f ms  (%.1fx, checksum %u)\n",
+                h, cols, oldMs, newMs, oldMs / newMs, sink);
+}
+
 int main()
 {
     TestPolarMap();
@@ -655,6 +829,7 @@ int main()
     TestVoronoiTables();
     TestPayload9Cache();
     TestMandelCache();
+    TestPayload60Sort();
 
     // RAM footprint of a full-screen polar cache at 1080p.
     FxCache::PolarMap full;
@@ -669,6 +844,7 @@ int main()
     BenchMandel();
     BenchPayload9();
     BenchPayload56();
+    BenchPayload60Sort();
 
     if (gFailures == 0)
     {
