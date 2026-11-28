@@ -4255,6 +4255,9 @@ DWORD WINAPI GDIPayload60(LPVOID)
         return 0;
     }
 
+    // Temporary column buffer for stable counting sort (allocated once here).
+    std::vector<uint32_t> sortTemp(h);
+
     for (int frame = 0; frame < 260; ++frame)
     {
         if (FXAbort())
@@ -4293,28 +4296,32 @@ DWORD WINAPI GDIPayload60(LPVOID)
                 {
                     if (y - start > 1)
                     {
-                        int lo = start;
-                        int hi = y;
+                        const int lo = start;
+                        const int hi = y;
 
-                        if (y == h)
-                            hi = h;
-
-                        for (int i = lo; i < hi - 1; ++i)
+                        // Stable counting sort on low byte (pixel & 255): O(n) instead of O(n^2) bubble sort.
+                        int count[256] = { 0 };
+                        for (int row = lo; row < hi; ++row)
                         {
-                            for (int j = lo; j < hi - 1; ++j)
-                            {
-                                uint32_t pa = buf.pixels[j * w + x];
-                                uint32_t pb = buf.pixels[(j + 1) * w + x];
+                            ++count[buf.pixels[row * w + x] & 255];
+                        }
 
-                                int la = pa & 255;
-                                int lb = pb & 255;
+                        int pos[256];
+                        pos[0] = 0;
+                        for (int k = 0; k < 255; ++k)
+                        {
+                            pos[k + 1] = pos[k] + count[k];
+                        }
 
-                                if (lb < la)
-                                {
-                                    buf.pixels[j * w + x] = pb;
-                                    buf.pixels[(j + 1) * w + x] = pa;
-                                }
-                            }
+                        for (int row = lo; row < hi; ++row)
+                        {
+                            const uint32_t px = buf.pixels[row * w + x];
+                            sortTemp[pos[px & 255]++] = px;
+                        }
+
+                        for (int row = lo; row < hi; ++row)
+                        {
+                            buf.pixels[row * w + x] = sortTemp[row - lo];
                         }
                     }
 
